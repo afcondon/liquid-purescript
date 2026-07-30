@@ -2,7 +2,7 @@
 
 **Status**: active
 **Created**: 2026-07-04
-**Supersedes nothing; builds on**: `purescript-polyglot/docs/kb/research/liquid-purescript-feasibility.md` (2026-01-29)
+**Supersedes nothing; builds on**: `afc-work/docs/kb/research/liquid-purescript-feasibility.md` (2026-01-29)
 
 ## What this is
 
