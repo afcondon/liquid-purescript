@@ -91,11 +91,18 @@ term :: P Term
 term = fix \p ->
   let
     -- an atom that is not an application (application arguments)
+    --
+    -- A variable followed by `::` is not an argument: it is the name of the
+    -- next declaration. The spec language has no layout, so without this
+    -- check a measure equation ending in an application (`Accepted z =
+    -- zoneValid z`) swallowed the function spec on the following line as one
+    -- more argument, and the file failed with "Expected EOF". It only ever
+    -- worked when the next declaration began with a reserved word.
     atomNoApp =
       (TInt <$> lexeme intDecimal)
         <|> (keyword "true" $> TBool true)
         <|> (keyword "false" $> TBool false)
-        <|> (TVar <$> varId)
+        <|> (TVar <$> try (varId <* notFollowedBy (symbol "::")))
         <|> (symbol "(" *> p <* symbol ")")
 
     -- `len xs` juxtaposition: a variable followed by atoms is an
