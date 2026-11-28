@@ -2,8 +2,8 @@
 -- unsound shortcut that would turn that expected UNSAFE into SAFE; the
 -- implementation is rejected outright if any trap blesses.
 --
--- 10 SAFE, 10 UNSAFE, 3 UNSUPPORTED, plus two SAFE helpers (needsPos,
--- reset) that other cases call.
+-- 12 SAFE, 11 UNSAFE, 6 UNSUPPORTED (one of them a NOT VERIFIED builder),
+-- plus two SAFE helpers (needsPos, reset) that other cases call.
 
 type Zone = { id :: Int, target_temp :: Int, hysteresis :: Int, window_open :: Boolean }
 
@@ -113,6 +113,24 @@ lowOfChecked :: Checked -> { v : Int | v >= 20 }
 
 -- UNSAFE: target 50, hysteresis 30
 lowOfCheckedBad :: Checked -> { v : Int | v >= 21 }
+
+-- SAFE: an update inside a constructor argument, keeping the invariant
+clearWindow :: Checked -> Checked
+
+-- UNSAFE: the update breaks the invariant (hysteresis 0)
+zeroHysteresis :: Checked -> Checked
+
+-- `forge` has no spec, and it builds Checked: reported NOT VERIFIED.
+
+-- UNSUPPORTED: a synonym with arguments cannot be resolved to a record, so
+-- the spec's record view cannot be checked: refused, not passed
+viaOpenSynonym :: { r : { a :: Int, zz :: Int } } -> Int
+
+-- UNSUPPORTED: a newtype is not a record
+viaNewtype :: { r : { a :: Int } } -> Int
+
+-- SAFE: a row synonym expands
+viaRowSynonym :: { r : { a :: Int } } -> { v : Int | v == r.a }
 
 -- UNSUPPORTED: the spec names a field the PureScript type does not have
 missingField :: { r : { a :: Int, zz :: Int } } -> Int

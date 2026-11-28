@@ -8,6 +8,9 @@ module Lps.Logic.Smt
 import Prelude
 
 import Data.Array as Array
+import Data.Maybe (Maybe(..))
+import Data.String as String
+import Data.String.CodeUnits (fromCharArray, toCharArray)
 import Data.Tuple (Tuple(..))
 import Lps.Logic (Op(..), Sort(..), Term(..), recordSortName)
 
@@ -49,17 +52,31 @@ smtOp = case _ of
   Gt -> ">"
   Ge -> ">="
 
+-- | A name as an SMT-LIB symbol: bare when it is a simple symbol, otherwise
+-- | quoted. PureScript names may contain an apostrophe (`n'`), which a
+-- | simple symbol may not.
+symbol :: String -> String
+symbol name =
+  if simple then name else "|" <> name <> "|"
+  where
+  cs = toCharArray name
+  simple = case Array.head cs of
+    Just c | not (c >= '0' && c <= '9') -> Array.all ok cs
+    _ -> false
+  ok c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+    || String.contains (String.Pattern (fromCharArray [ c ])) "~!@$%^&*_-+=<>.?/"
+
 smtTerm :: Term -> String
 smtTerm = case _ of
   TInt n
     | n < 0 -> "(- " <> show (negate n) <> ")"
     | otherwise -> show n
   TBool b -> show b
-  TVar x -> x
+  TVar x -> symbol x
   TBin op l r -> "(" <> smtOp op <> " " <> smtTerm l <> " " <> smtTerm r <> ")"
   TNeg t -> "(- " <> smtTerm t <> ")"
   TNot t -> "(not " <> smtTerm t <> ")"
-  TApp f args -> "(" <> f <> " " <> Array.intercalate " " (map smtTerm args) <> ")"
+  TApp f args -> "(" <> symbol f <> " " <> Array.intercalate " " (map smtTerm args) <> ")"
   -- resolved by the parser; reaching here is a bug, and z3 will say so
   TSel l t -> "(unresolved-field-access " <> l <> " " <> smtTerm t <> ")"
 
@@ -78,10 +95,10 @@ render q = Array.intercalate "\n" $
        ]
   where
   declLine (Tuple name sort) =
-    "(declare-const " <> name <> " " <> smtSort sort <> ")"
+    "(declare-const " <> symbol name <> " " <> smtSort sort <> ")"
 
   funLine f =
-    "(declare-fun " <> f.name <> " ("
+    "(declare-fun " <> symbol f.name <> " ("
       <> Array.intercalate " " (map smtSort f.args)
       <> ") "
       <> smtSort f.res

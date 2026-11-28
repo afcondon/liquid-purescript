@@ -1,0 +1,41 @@
+-- Name capture. Each TRAP is an UNSAFE that substitution with capture
+-- turns into SAFE.
+
+-- UNSAFE. TRAP: the code's parameter `v` (from `_`) captures the result binder.
+zero :: { n : Int } -> { v : Int | v == n }
+
+-- UNSAFE. TRAP: the same, through a second argument.
+first :: { n : Int } -> { m : Int } -> { v : Int | v == m }
+
+-- UNSAFE (named parameters: never captured)
+firstNamed :: { n : Int } -> { m : Int } -> { v : Int | v == m }
+
+-- helper (SAFE)
+geq :: { x : Int } -> { y : Int | y >= x } -> Int
+
+-- UNSAFE. TRAP: instantiating geq's spec at the call one binder at a time
+-- turns `y >= x` into `y >= y` and then `3 >= 3`.
+callCap :: { y : Int | y > 3 } -> Int
+
+-- helper (SAFE)
+inc :: { x : Int } -> { r : Int | r == x + 1 }
+
+-- UNSAFE. TRAP: the caller's `r` is captured by inc's result binder, which
+-- makes the call's fact `n == n + 1`, a contradiction from which anything
+-- follows.
+callRes :: { r : Int } -> { v : Int | v == 0 }
+
+-- SAFE
+shadow :: { n : Int } -> { v : Int | v == n + 1 }
+
+data P = P Int Int
+
+measure pfst :: P -> Int
+  P a b = a
+
+-- SAFE
+fstOf :: { p : P } -> { v : Int | v == pfst p }
+
+-- UNSAFE. TRAP: the measure equation instantiated one parameter at a time
+-- (a := b, then b := a) makes pfst p the second field.
+sndOf :: { p : P } -> { v : Int | v == pfst p }

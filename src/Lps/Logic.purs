@@ -7,6 +7,7 @@ module Lps.Logic
   , tTrue
   , conj
   , subst
+  , substAll
   , freeVars
   , apps
   , sortOf
@@ -22,7 +23,7 @@ import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Map (Map)
 import Data.Map as Map
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Set (Set)
 import Data.Set as Set
 import Data.String as String
@@ -130,6 +131,23 @@ subst x replacement = go
     t@(TInt _) -> t
     t@(TBool _) -> t
     t@(TVar y) -> if y == x then replacement else t
+    TBin op l r -> TBin op (go l) (go r)
+    TNeg t -> TNeg (go t)
+    TNot t -> TNot (go t)
+    TApp f args -> TApp f (map go args)
+    TSel l t -> TSel l (go t)
+
+-- | Simultaneous substitution. Substituting one binder at a time captures:
+-- | with x := y then y := 3, `y >= x` becomes `3 >= 3`, not `3 >= y`.
+-- | Every multi-binder instantiation goes through here.
+substAll :: Array (Tuple String Term) -> Term -> Term
+substAll pairs = go
+  where
+  table = Map.fromFoldable pairs
+  go = case _ of
+    t@(TInt _) -> t
+    t@(TBool _) -> t
+    t@(TVar y) -> fromMaybe t (Map.lookup y table)
     TBin op l r -> TBin op (go l) (go r)
     TNeg t -> TNeg (go t)
     TNot t -> TNot (go t)

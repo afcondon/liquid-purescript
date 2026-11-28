@@ -42,10 +42,11 @@ data Declared
   | DData String
   | DRecord (Array { label :: String, base :: Maybe Declared })
 
--- | Function name -> argument types + result type, for every value
--- | declaration whose type the cross-check can read. Functions with types
--- | outside that map to Nothing (known to exist, not checkable).
-type SigMap = Map String (Maybe (Array Declared))
+-- | Function name -> argument types + result type, one per position, each
+-- | Nothing where the position cannot be read (a type variable, an applied
+-- | type). A constrained type maps to Nothing as a whole (its arity is not
+-- | the spec's).
+type SigMap = Map String (Maybe (Array (Maybe Declared)))
 
 -- | Qualified synonym name (`Mod.Name`) -> its expansion, for synonyms
 -- | without type arguments.
@@ -113,15 +114,20 @@ readSigs synonyms j = do
 -- | Flatten `a -> b -> c` into [a, b, c], under any `forall`s. Nothing if
 -- | some component cannot be read (a type variable, a constraint, an
 -- | applied type constructor).
-flatten :: Synonyms -> Json -> Maybe (Array Declared)
-flatten synonyms ty0 = go (stripForAll ty0)
+flatten :: Synonyms -> Json -> Maybe (Array (Maybe Declared))
+flatten synonyms ty0 =
+  if constrained body then Nothing else Just (go body)
   where
+  body = stripForAll ty0
+
   go ty = case fnParts ty of
-    Just { arg, rest } -> do
-      b <- declared 0 arg
-      bs <- go rest
-      pure (Array.cons b bs)
-    Nothing -> map pure (declared 0 ty)
+    Just { arg, rest } -> Array.cons (declared 0 arg) (go rest)
+    Nothing -> [ declared 0 ty ]
+
+  constrained t = fromMaybe false do
+    o <- hush (asObject t)
+    tag <- Object.lookup "tag" o >>= toString
+    pure (tag == "ConstrainedType")
 
   stripForAll t = fromMaybe t do
     o <- hush (asObject t)
@@ -179,7 +185,15 @@ flatten synonyms ty0 = go (stripForAll ty0)
             pure (Array.cons { label, base: declared (depth + 1) fty } more)
           _ -> Nothing
       -- the closed end, or an open tail: either way no more named fields
-      _ -> Just []
+      "REmpty" -> Just []
+      "TypeVar" -> Just []
+      -- a row synonym, `Record Fields` with `type Fields = ( a :: Int )`
+      "TypeConstructor" -> do
+        name <- constructorName row
+        expansion <- Map.lookup name synonyms
+        rowFields (depth + 1) expansion
+      -- anything else cannot be read; the record is not readable
+      _ -> Nothing
 
   lastSegment s = fromMaybe s (Array.last (String.split (String.Pattern ".") s))
 
@@ -219,7 +233,17 @@ crossCheck sigs name spec = case Map.lookup name sigs of
               <> " argument(s) but the declared type has "
               <> show (Array.length declaredTys - 1)
           )
-      else Array.findMap identity (Array.zipWith agree declaredTys specBases)
+      else Array.findMap identity (Array.zipWith agreeAt declaredTys specBases)
+
+-- | A position the cross-check could not read passes silently (a type
+-- | variable a spec pins to Int), except where the spec says record: a
+-- | record view is only checkable against a record, so failing to find one
+-- | (a newtype, a synonym with arguments) is a mismatch, not a pass.
+agreeAt :: Maybe Declared -> Base -> Maybe String
+agreeAt = case _, _ of
+  Nothing, BRecord _ -> Just "the spec says record, and the declared type does not resolve to a record type (a newtype, or a synonym with arguments?)"
+  Nothing, _ -> Nothing
+  Just d, b -> agree d b
 
 -- | Does a spec base describe the declared type?
 agree :: Declared -> Base -> Maybe String
@@ -227,9 +251,7 @@ agree = case _, _ of
   DInt, BInt -> Nothing
   DBool, BBool -> Nothing
   DData d, BData s | d == s -> Nothing
-  -- a synonym the cross-check could not expand looks like a data type;
-  -- it cannot be compared, and the verifier is the backstop
-  DData _, BRecord _ -> Nothing
+  DData d, BRecord _ -> Just ("the spec says record, and the declared type is " <> d <> " (a newtype or data type, or a synonym the cross-check could not expand)")
   DRecord declaredFields, BRecord specFields -> Array.findMap
     ( \sf -> case Array.find (\df -> df.label == sf.label) declaredFields of
         Nothing -> Just ("the spec's record names field " <> sf.label <> ", which the declared type does not have")

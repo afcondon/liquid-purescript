@@ -320,6 +320,22 @@ fields as data invariants. Accepted against the corpus in
 refute). Row-polymorphic *frames* (facts about an open tail surviving a
 call, by parametricity) remain Phase 4 work.
 
+*Fix 2026-11-28 (found by the Mini's review of the records branch)*:
+**name capture, a soundness bug present since Phase 1.** Spec binders were
+substituted one at a time, and the checked function's result binder kept
+its spec name. A parameter purs names `v` (it compiles `_` to `v`) captured
+a result binder `v`, so `zero _ = 0` proved `{ n : Int } -> { v : Int | v ==
+n }`. The same capture happened at call sites (a caller's `y` against a
+callee binder `y`, and a caller's variable named like the callee's result
+binder, which made the call's fact a contradiction) and in measure
+equations. All instantiation is now simultaneous (`substAll`) and the
+result binder is renamed to a name code cannot have. `examples/src/Capture`
+holds five traps, each SAFE before the fix and UNSAFE after. Also fixed:
+names with an apostrophe (`n'`) are quoted for z3 instead of failing as a
+solver error, and a `let` that rebinds a name already in scope is refused.
+Claims made with earlier versions should be rechecked; the exhibit's
+verified functions all have named parameters and re-verify unchanged.
+
 **Phase 3 — higher-order (8–12 wk).** Abstract refinements, refinement
 inference for lambdas, `map`/`filter`/`fold` specs.
 

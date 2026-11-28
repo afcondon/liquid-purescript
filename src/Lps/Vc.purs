@@ -42,11 +42,13 @@ import Data.Either (Either(..))
 import Data.Foldable (foldM)
 import Data.Map (Map)
 import Data.Map as Map
+import Control.Alternative (guard)
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.String as String
 import Data.Traversable (for, for_, traverse)
 import Data.Tuple (Tuple(..))
 import Lps.CoreFn.Types (Alt, AltResult(..), Bind(..), Binder(..), Expr(..), Literal(..), Module, Qualified, Span, spanOf)
-import Lps.Logic (Op(..), Sort(..), Term(..), apps, selName, subst, sortOf, tTrue)
+import Lps.Logic (Op(..), Sort(..), Term(..), apps, selName, subst, substAll, sortOf, tTrue)
 import Lps.Resolve (FloatMap, Prim(..), PrimTable, buildFloats, buildTable, resolveGlobal)
 import Lps.Spec.Syntax (DataDef, FnSpec, MeasureDef, RType, SpecFile, baseSort)
 
@@ -107,6 +109,30 @@ mkSt mod spec =
       <> map (\(Tuple name _) -> Tuple (discName name) SBool)
         (Map.toUnfoldable ctors :: Array (Tuple String CtorInfo))
 
+-- | Every constructor (or other qualified name) an expression applies.
+ctorRefs :: Expr -> Array String
+ctorRefs = case _ of
+  EVar _ q -> case q.modName of
+    Just _ -> [ q.ident ]
+    Nothing -> []
+  ELit _ (LArray es) -> Array.concatMap ctorRefs es
+  ELit _ (LObject fs) -> Array.concatMap (ctorRefs <<< _.expr) fs
+  ELit _ _ -> []
+  EAbs _ _ b -> ctorRefs b
+  EApp _ f a -> ctorRefs f <> ctorRefs a
+  ECase _ scruts alts -> Array.concatMap ctorRefs scruts <> Array.concatMap altRefs alts
+  ELet _ binds body -> Array.concatMap bindRefs binds <> ctorRefs body
+  EAccessor _ _ e -> ctorRefs e
+  EUpdate _ e us -> ctorRefs e <> Array.concatMap (ctorRefs <<< _.expr) us
+  EOther _ _ -> []
+  where
+  altRefs alt = case alt.result of
+    Unconditional e -> ctorRefs e
+    Guarded gs -> Array.concatMap (\g -> ctorRefs g.guard <> ctorRefs g.expr) gs
+  bindRefs = case _ of
+    NonRec _ e -> ctorRefs e
+    Rec bs -> Array.concatMap (ctorRefs <<< _.expr) bs
+
 discName :: String -> String
 discName ctor = "is" <> ctor
 
@@ -152,8 +178,9 @@ extend ctx vars facts =
   }
 
 checkModule :: Module -> SpecFile -> Array FnResult
-checkModule mod spec =
-  Map.toUnfoldable spec.fns <#> \(Tuple fnName fnSpec) ->
+checkModule mod spec = checked <> unchecked
+  where
+  checked = Map.toUnfoldable spec.fns <#> \(Tuple fnName fnSpec) ->
     { fnName
     , result: case Map.lookup fnName declMap of
         Nothing -> Left "no declaration with this name in the module"
@@ -161,7 +188,28 @@ checkModule mod spec =
           (checkFn st fnName fnSpec expr)
           { fresh: 0, vars: [], facts: [], obls: [] }
     }
-  where
+
+  -- A function without a spec is not verified. That is harmless unless it
+  -- builds a value whose constructor fields carry refinements: every match
+  -- on such a value assumes the invariant, so a builder nobody checked is a
+  -- hole. Those are reported, never passed over in silence.
+  unchecked = do
+    Tuple name expr <- Map.toUnfoldable declMap
+    guard (not (Map.member name spec.fns) && not (Map.member name spec.assumes))
+    let refined = Array.nub (Array.filter hasInvariant (ctorRefs expr))
+    guard (not (Array.null refined))
+    pure
+      { fnName: name
+      , result: Left
+          ( "NOT VERIFIED: no spec, but it builds " <> String.joinWith ", " refined
+              <> ", whose constructor fields carry refinements; add a spec so the invariant is checked here"
+          )
+      }
+
+  hasInvariant ctorName = case Map.lookup ctorName st.ctors of
+    Just info -> Array.any (\rt -> rt.pred /= tTrue) info.fields
+    Nothing -> false
+
   st = mkSt mod spec
 
   declMap :: Map String Expr
@@ -179,7 +227,14 @@ checkFn st fnName fnSpec = peel [] emptyCtx fnSpec.args
   peel :: Array (Tuple String String) -> Ctx -> Array RType -> Expr -> M (Array Obligation)
   peel sub ctx argSpecs expr = case Array.uncons argSpecs of
     Nothing -> do
-      let res = fnSpec.result { pred = applySub sub fnSpec.result.pred }
+      -- the result binder is renamed with the rest, to a name no code can
+      -- have: a parameter named like it (purs names `_` as `v`) would
+      -- otherwise capture it
+      let
+        res = fnSpec.result
+          { binder = resultName
+          , pred = applySub (Array.snoc sub (Tuple fnSpec.result.binder resultName)) fnSpec.result.pred
+          }
       checkBody st fnName ctx res expr
     Just { head: a, tail } -> case expr of
       EAbs _ x body ->
@@ -194,8 +249,13 @@ checkFn st fnName fnSpec = peel [] emptyCtx fnSpec.args
           peel sub' ctx' tail body
       _ -> throw "body has fewer lambdas than the spec has arguments"
 
+-- | Spec binders to code names, simultaneously (see `substAll`).
 applySub :: Array (Tuple String String) -> Term -> Term
-applySub sub t = Array.foldl (\acc (Tuple b n) -> subst b (TVar n) acc) t sub
+applySub sub = substAll (map (\(Tuple b n) -> Tuple b (TVar n)) sub)
+
+-- | The checked function's result, under a name `$` keeps out of code.
+resultName :: String
+resultName = "$lps$result"
 
 pushNonTrivial :: Term -> Array Term -> Array Term
 pushNonTrivial t ts = if t == tTrue then ts else Array.snoc ts t
@@ -252,6 +312,10 @@ mkObligation st fnName span ctx goal =
 bindLet :: St -> String -> Ctx -> Bind -> M Ctx
 bindLet st fnName ctx = case _ of
   NonRec x e -> do
+    scope0 <- get
+    -- rebinding a name already in scope would mix two values' facts
+    when (Map.member x ctx.env || Array.any (\(Tuple n _) -> n == x) scope0.vars)
+      (throw ("let rebinds " <> x <> ", a name already in scope"))
     t <- embed st fnName ctx e
     scope <- get
     let envNow = Map.union ctx.env (Map.fromFoldable scope.vars)
@@ -353,10 +417,7 @@ ctorFacts st dataName ctorName value fieldTerms =
     case Map.lookup ctorName m.eqns of
       Just eqn ->
         let
-          rhs = Array.foldl
-            (\acc (Tuple p t) -> subst p t acc)
-            eqn.rhs
-            (Array.zip eqn.params fieldTerms)
+          rhs = substAll (Array.zip eqn.params fieldTerms) eqn.rhs
         in
           [ TBin Eq (TApp m.name [ value ]) rhs ]
       Nothing -> []
@@ -470,6 +531,24 @@ embed st fnName ctx = go
           )
           row
       mkRecord (carried <> news)
+    -- a let inside an expression (purs binds a record before updating it
+    -- inside a constructor argument): each binding becomes a scope variable
+    -- with its defining equation, so the facts outlive the expression
+    ELet sp binds body -> do
+      for_ binds \b -> case b of
+        NonRec x e -> do
+          scope0 <- get
+          when (Map.member x ctx.env || Array.any (\(Tuple n _) -> n == x) scope0.vars)
+            (cannot sp ("let rebinding " <> x <> ", a name already in scope"))
+          t <- go e
+          s <- sortHere sp t
+          modify_ \st' -> st'
+            { vars = Array.snoc st'.vars (Tuple x s)
+            , facts = Array.snoc st'.facts (TBin Eq (TVar x) t)
+            }
+        Rec _ -> cannot sp "recursive let"
+      scope1 <- get
+      embed st fnName (extend ctx scope1.vars []) body
     EVar sp q -> embedVar sp q
     e@(EApp _ _ _) -> embedApp e
     e -> cannot (spanOf e) (exprTag e)
@@ -583,21 +662,22 @@ embed st fnName ctx = go
     ts <- traverse go args
     let
       pairs = Array.zip spec.args ts
-      instantiate p = Array.foldl
-        (\acc (Tuple a t) -> if a.binder == "_" then acc else subst a.binder t acc)
-        p
+      -- all of the callee's binders at once, so a caller's variable named
+      -- like one of them cannot be captured
+      bindings = Array.mapMaybe
+        (\(Tuple a t) -> if a.binder == "_" then Nothing else Just (Tuple a.binder t))
         pairs
+      instantiate = substAll bindings
     scope <- get
     let ctxHere = extend ctx scope.vars scope.facts
     for_ pairs \(Tuple a t) -> do
-      let goalRaw = instantiate a.pred
-      let goal = if a.binder == "_" then goalRaw else subst a.binder t goalRaw
+      let goal = instantiate a.pred
       when (goal /= tTrue)
         (modify_ \s -> s { obls = Array.snoc s.obls (mkObligation st fnName sp ctxHere goal) })
     n <- freshName q.ident
     let
       resSort = baseSort spec.result.base
-      fact = subst spec.result.binder (TVar n) (instantiate spec.result.pred)
+      fact = substAll (Array.snoc bindings (Tuple spec.result.binder (TVar n))) spec.result.pred
     modify_ \s -> s
       { vars = Array.snoc s.vars (Tuple n resSort)
       , facts = if fact == tTrue then s.facts else Array.snoc s.facts fact

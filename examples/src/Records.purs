@@ -111,6 +111,42 @@ lowOfCheckedBad = case _ of
   Checked z -> z.target_temp - z.hysteresis
   Unchecked -> 20
 
+-- an update written directly inside a constructor argument (purs binds the
+-- record with a let first)
+
+clearWindow :: Checked -> Checked
+clearWindow = case _ of
+  Checked z -> Checked (z { window_open = false })
+  Unchecked -> Unchecked
+
+zeroHysteresis :: Checked -> Checked
+zeroHysteresis = case _ of
+  Checked z -> Checked (z { hysteresis = 0 })
+  Unchecked -> Unchecked
+
+-- a builder with no spec: the invariant it skips would be assumed at
+-- every match, so it must be reported
+
+forge :: Int -> Checked
+forge n = Checked { id: n, target_temp: 0, hysteresis: 0, window_open: false }
+
+-- record types the cross-check must resolve, or refuse
+
+type Open r = { a :: Int | r }
+
+viaOpenSynonym :: forall r. Open r -> Int
+viaOpenSynonym r = r.a
+
+newtype Wrapped = Wrapped { a :: Int }
+
+viaNewtype :: Wrapped -> Int
+viaNewtype (Wrapped r) = r.a
+
+type Fields = ( a :: Int, b :: Int )
+
+viaRowSynonym :: Record Fields -> Int
+viaRowSynonym r = r.a
+
 -- honest failures: never a silent pass
 
 missingField :: { a :: Int } -> Int

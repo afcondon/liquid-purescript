@@ -118,7 +118,12 @@ quantifier-free. Not yet: records nested in records, quoted labels, a frame
 rule for an open row's tail (parametricity would give one; the checker
 keeps no facts across a call beyond what the callee's spec states), and
 generic record code (`Record.insert`, `IsSymbol`), which needs type classes.
-Counterexamples print a record as an opaque value, not its fields.
+Counterexamples print a record as an opaque value, not its fields. A `let` inside an expression is supported (purs writes
+`Checked (z { b = 0 })` with one). A function with no spec that builds a
+value whose constructor fields carry refinements is reported **NOT
+VERIFIED**, since every match would assume what it never proved. The
+cross-check refuses a record spec against a declared type it cannot resolve
+to a record (a newtype, a synonym with arguments) rather than passing it.
 
 `examples/src/Records.{purs,lps}` is the acceptance corpus, written before
 the implementation: 10 SAFE, 10 UNSAFE and 3 UNSUPPORTED cases, each small

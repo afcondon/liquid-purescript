@@ -7,6 +7,34 @@ Arrays.grow  ✓ SAFE
 Arrays.mid  ✓ SAFE
 Arrays.rest  ✓ SAFE
 Arrays.three  ✓ SAFE
+Capture.callCap  ✗ UNSAFE
+    at src/Capture.purs:23:13
+    cannot prove: (3 >= y)
+    counterexample: y = 4
+Capture.callRes  ✗ UNSAFE
+    at src/Capture.purs:30:13
+    cannot prove: ($inc0 == 0)
+    counterexample: $inc0 = 1, r = 0
+Capture.first  ✗ UNSAFE
+    at src/Capture.purs:13:13
+    cannot prove: (n == v)
+    counterexample: n = 1, v = 0
+Capture.firstNamed  ✗ UNSAFE
+    at src/Capture.purs:16:18
+    cannot prove: (n == m)
+    counterexample: n = 1, m = 0
+Capture.fstOf  ✓ SAFE
+Capture.geq  ✓ SAFE
+Capture.inc  ✓ SAFE
+Capture.shadow  ✓ SAFE
+Capture.sndOf  ✗ UNSAFE
+    at src/Capture.purs:43:17
+    cannot prove: (a == (pfst v))
+    counterexample: a = 1, v = P!val!0, b = 0
+Capture.zero  ✗ UNSAFE
+    at src/Capture.purs:10:10
+    cannot prove: (0 == v)
+    counterexample: v = 1
 Demo.once  ? UNSUPPORTED — spec/type mismatch: spec has 2 argument(s) but the declared type has 1
 Demo.abs  ✓ SAFE
 Demo.bad  ✗ UNSAFE
@@ -38,6 +66,8 @@ P2.count  ✓ SAFE
 P2.headOr  ✓ SAFE
 P2.singleton  ✓ SAFE
 Records.missingField  ? UNSUPPORTED — spec/type mismatch: the spec's record names field zz, which the declared type does not have
+Records.viaNewtype  ? UNSUPPORTED — spec/type mismatch: the spec says record, and the declared type is Wrapped (a newtype or data type, or a synonym the cross-check could not expand)
+Records.viaOpenSynonym  ? UNSUPPORTED — spec/type mismatch: the spec says record, and the declared type does not resolve to a record type (a newtype, or a synonym with arguments?)
 Records.bumpA  ✓ SAFE
 Records.bumpClaimsB  ✗ UNSAFE
     at src/Records.purs:40:17
@@ -53,6 +83,7 @@ Records.checkZoneLax  ✗ UNSAFE
     at src/Records.purs:101:55
     cannot prove: (((1 <= z.hysteresis) && (z.hysteresis <= 30)) && ((50 <= z.target_temp) && (z.target_temp <= 300)))
     counterexample: z = Record!val!0
+Records.clearWindow  ✓ SAFE
 Records.decode  ✓ SAFE
 Records.decodeSwapped  ✗ UNSAFE
     at src/Records.purs:86:5
@@ -79,7 +110,7 @@ Records.mkSwapped  ✗ UNSAFE
     cannot prove: (($rec0.a == x) && ($rec0.b == y))
     counterexample: $rec0 = Record!val!0, y = 2, x = 3
 Records.needsPos  ✓ SAFE
-Records.readsOutside  ? UNSUPPORTED — cannot embed read of field b, which is not in the spec's view of this record (add it to the spec) at line 120 (outside the supported fragment)
+Records.readsOutside  ? UNSUPPORTED — cannot embed read of field b, which is not in the spec's view of this record (add it to the spec) at line 156 (outside the supported fragment)
 Records.reset  ✓ SAFE
 Records.sumPat  ✓ SAFE
 Records.sumPatBad  ✗ UNSAFE
@@ -91,4 +122,10 @@ Records.swapCaptured  ✗ UNSAFE
     at src/Records.purs:34:18
     cannot prove: ($rec0.b == r.b)
     counterexample: $rec0 = Record!val!0, r = Record!val!1, v = Record!val!1
-Records.withName  ? UNSUPPORTED — cannot embed literal StringLiteral at line 123 (outside the supported fragment)
+Records.viaRowSynonym  ✓ SAFE
+Records.withName  ? UNSUPPORTED — cannot embed literal StringLiteral at line 159 (outside the supported fragment)
+Records.zeroHysteresis  ✗ UNSAFE
+    at src/Records.purs:124:16
+    cannot prove: (((1 <= $rec0.hysteresis) && ($rec0.hysteresis <= 30)) && ((50 <= $rec0.target_temp) && ($rec0.target_temp <= 300)))
+    counterexample: v = Checked!val!0, $rec0 = Record!val!1, z = Record!val!0, v1 = Record!val!0
+Records.forge  ? UNSUPPORTED — NOT VERIFIED: no spec, but it builds Checked, whose constructor fields carry refinements; add a spec so the invariant is checked here
