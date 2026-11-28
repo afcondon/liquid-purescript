@@ -312,6 +312,14 @@ anything it cannot embed. Remaining in Phase 2: selector-style access to
 constructor fields (literal sub-patterns), flat records, polymorphic
 data types (element sorts).
 
+*Status 2026-11-28*: flat records landed (see the README's Records
+section), with field-refined record types as views, a read-only open row,
+update without alias capture, record patterns, and refined constructor
+fields as data invariants. Accepted against the corpus in
+`examples/src/Records.{purs,lps}` (written first, six named traps, all
+refute). Row-polymorphic *frames* (facts about an open tail surviving a
+call, by parametricity) remain Phase 4 work.
+
 **Phase 3 — higher-order (8–12 wk).** Abstract refinements, refinement
 inference for lambdas, `map`/`filter`/`fold` specs.
 

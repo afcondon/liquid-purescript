@@ -69,6 +69,7 @@ decodeLiteral j = do
     "IntLiteral" -> LInt <$> (field o "value" >>= asInt)
     "BooleanLiteral" -> LBool <$> (field o "value" >>= asBool)
     "ArrayLiteral" -> LArray <$> (field o "value" >>= asArray >>= traverse decodeExpr)
+    "ObjectLiteral" -> LObject <$> (field o "value" >>= asArray >>= traverse (labelled decodeExpr \label expr -> { label, expr }))
     other -> pure (LOther other)
 
 decodeBinder :: Json -> Dec Binder
@@ -76,7 +77,12 @@ decodeBinder j = do
   o <- asObject j
   binderType <- strField o "binderType"
   case binderType of
-    "LiteralBinder" -> BLit <$> (field o "literal" >>= decodeLiteral)
+    "LiteralBinder" -> do
+      lit <- field o "literal" >>= asObject
+      litType <- strField lit "literalType"
+      if litType == "ObjectLiteral" then
+        BRecord <$> (field lit "value" >>= asArray >>= traverse (labelled decodeBinder \label binder -> { label, binder }))
+      else BLit <$> (field o "literal" >>= decodeLiteral)
     "VarBinder" -> BVar <$> strField o "identifier"
     "NullBinder" -> pure BNull
     "ConstructorBinder" -> do
@@ -84,6 +90,15 @@ decodeBinder j = do
       subs <- field o "binders" >>= asArray >>= traverse decodeBinder
       pure (BCtor ctor.ident subs)
     other -> pure (BOther other)
+
+-- | A `[label, value]` pair, as record literals, patterns and updates
+-- | write their fields.
+labelled :: forall a r. (Json -> Dec a) -> (String -> a -> r) -> Json -> Dec r
+labelled dec mk j = do
+  pair <- asArray j
+  case pair of
+    [ l, v ] -> mk <$> asString l <*> dec v
+    _ -> Left "expected a [label, value] pair"
 
 decodeGuarded :: Json -> Dec { guard :: Expr, expr :: Expr }
 decodeGuarded j = do
@@ -119,6 +134,10 @@ decodeExpr j = do
     "Case" -> ECase span
       <$> (field o "caseExpressions" >>= asArray >>= traverse decodeExpr)
       <*> (field o "caseAlternatives" >>= asArray >>= traverse decodeAlt)
+    "Accessor" -> EAccessor span <$> strField o "fieldName" <*> (field o "expression" >>= decodeExpr)
+    "ObjectUpdate" -> EUpdate span
+      <$> (field o "expression" >>= decodeExpr)
+      <*> (field o "updates" >>= asArray >>= traverse (labelled decodeExpr \label expr -> { label, expr }))
     "Let" -> ELet span
       <$> (field o "binds" >>= asArray >>= traverse decodeBind)
       <*> (field o "expression" >>= decodeExpr)

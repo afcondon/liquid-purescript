@@ -2,9 +2,18 @@
 -- | 0.15.x; docs.json is the JSON source of truth for type signatures).
 -- | Catches spec/code drift: a spec whose arity or base types disagree
 -- | with the function's actual PureScript type fails before any solving.
+-- |
+-- | Records: a spec's record type is a view, so every field it names must
+-- | exist in the declared record type at the same base; the declared type
+-- | may have more fields, or an open tail. Type synonyms are expanded,
+-- | including synonyms from other modules whose docs.json is supplied.
 module Lps.Docs
-  ( SigMap
+  ( Declared
+  , SigMap
+  , Synonyms
   , readSigs
+  , readSynonyms
+  , referencedModules
   , crossCheck
   ) where
 
@@ -16,6 +25,7 @@ import Data.Either (Either(..), hush, note)
 import Data.Map (Map)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Set as Set
 import Data.String (joinWith)
 import Data.String as String
 import Data.Traversable (traverse)
@@ -24,11 +34,22 @@ import Foreign.Object (Object)
 import Foreign.Object as Object
 import Lps.Spec.Syntax (Base(..), FnSpec)
 
--- | Function name -> argument bases + result base, for every value
--- | declaration whose type lies in the first-order Int/Boolean fragment.
--- | Functions with types outside the fragment map to Nothing (known to
--- | exist, not checkable).
-type SigMap = Map String (Maybe (Array Base))
+-- | A declared type, as far as the cross-check can read it. A record field
+-- | of a type lps cannot embed (a String, a type variable) is `Nothing`.
+data Declared
+  = DInt
+  | DBool
+  | DData String
+  | DRecord (Array { label :: String, base :: Maybe Declared })
+
+-- | Function name -> argument types + result type, for every value
+-- | declaration whose type the cross-check can read. Functions with types
+-- | outside that map to Nothing (known to exist, not checkable).
+type SigMap = Map String (Maybe (Array Declared))
+
+-- | Qualified synonym name (`Mod.Name`) -> its expansion, for synonyms
+-- | without type arguments.
+type Synonyms = Map String Json
 
 asObject :: Json -> Either String (Object Json)
 asObject = caseJsonObject (Left "expected object") Right
@@ -36,8 +57,45 @@ asObject = caseJsonObject (Left "expected object") Right
 field :: Object Json -> String -> Either String Json
 field o k = note ("missing field " <> k) (Object.lookup k o)
 
-readSigs :: Json -> Either String SigMap
-readSigs j = do
+readSynonyms :: Json -> Synonyms
+readSynonyms j = fromMaybe Map.empty $ hush do
+  o <- asObject j
+  modName <- field o "name" >>= (note "string" <<< toString)
+  decls <- field o "declarations" >>= (note "expected array" <<< toArray)
+  pure (Map.fromFoldable (Array.mapMaybe (syn modName) decls))
+  where
+  syn modName dj = hush do
+    o <- asObject dj
+    title <- field o "title" >>= (note "string" <<< toString)
+    info <- field o "info" >>= asObject
+    declType <- field info "declType" >>= (note "string" <<< toString)
+    args <- field info "arguments" >>= (note "array" <<< toArray)
+    if declType == "typeSynonym" && Array.null args then do
+      ty <- field info "type"
+      pure (Tuple (modName <> "." <> title) ty)
+    else Left "not a plain synonym"
+
+-- | Every module named by a type constructor anywhere in this JSON.
+referencedModules :: Json -> Array String
+referencedModules j = Array.fromFoldable (Set.fromFoldable (go j))
+  where
+  go x = case toArray x of
+    Just xs -> Array.concatMap go xs
+    Nothing -> case hush (asObject x) of
+      Nothing -> []
+      Just o ->
+        let
+          own = case Object.lookup "tag" o >>= toString, Object.lookup "contents" o >>= toArray of
+            Just "TypeConstructor", Just [ ms, _ ] ->
+              case toArray ms >>= traverse toString of
+                Just mods | not (Array.null mods) -> [ joinWith "." mods ]
+                _ -> []
+            _, _ -> []
+        in
+          own <> Array.concatMap go (Array.fromFoldable (Object.values o))
+
+readSigs :: Synonyms -> Json -> Either String SigMap
+readSigs synonyms j = do
   o <- asObject j
   decls <- field o "declarations" >>= (note "expected array" <<< toArray)
   pure (Map.fromFoldable (Array.mapMaybe sig decls))
@@ -49,44 +107,79 @@ readSigs j = do
     declType <- field info "declType" >>= (note "string" <<< toString)
     if declType == "value" then do
       ty <- field info "type"
-      pure (Tuple title (flatten ty))
+      pure (Tuple title (flatten synonyms ty))
     else Left "not a value"
 
--- | Flatten `a -> b -> c` into [a, b, c]; Nothing if any component is not
--- | Prim.Int / Prim.Boolean (polymorphism, records, other constructors).
-flatten :: Json -> Maybe (Array Base)
-flatten ty = case fnParts ty of
-  Just { arg, rest } -> do
-    b <- baseOf arg
-    bs <- flatten rest
-    pure (Array.cons b bs)
-  Nothing -> map pure (baseOf ty)
+-- | Flatten `a -> b -> c` into [a, b, c], under any `forall`s. Nothing if
+-- | some component cannot be read (a type variable, a constraint, an
+-- | applied type constructor).
+flatten :: Synonyms -> Json -> Maybe (Array Declared)
+flatten synonyms ty0 = go (stripForAll ty0)
   where
+  go ty = case fnParts ty of
+    Just { arg, rest } -> do
+      b <- declared 0 arg
+      bs <- go rest
+      pure (Array.cons b bs)
+    Nothing -> map pure (declared 0 ty)
+
+  stripForAll t = fromMaybe t do
+    o <- hush (asObject t)
+    tag <- Object.lookup "tag" o >>= toString
+    guardJust (tag == "ForAll")
+    c <- Object.lookup "contents" o >>= (hush <<< asObject)
+    inner <- Object.lookup "type" c
+    pure (stripForAll inner)
+
   fnParts t = do
+    { con, args } <- typeApp t
+    case args of
+      [ arg, rest ] | constructorName con == Just "Prim.Function" -> Just { arg, rest }
+      _ -> Nothing
+
+  -- `TypeApp (TypeApp f a) b` as f applied to [a, b]
+  typeApp t = do
     o <- hush (asObject t)
     tag <- Object.lookup "tag" o >>= toString
     guardJust (tag == "TypeApp")
     parts <- Object.lookup "contents" o >>= toArray
     case parts of
-      [ f, rest ] -> do
-        fo <- hush (asObject f)
-        ftag <- Object.lookup "tag" fo >>= toString
-        guardJust (ftag == "TypeApp")
-        fparts <- Object.lookup "contents" fo >>= toArray
-        case fparts of
-          [ fnCon, arg ] -> do
-            guardJust (constructorName fnCon == Just "Prim.Function")
-            pure { arg, rest }
-          _ -> Nothing
+      [ f, a ] -> case typeApp f of
+        Just inner -> Just { con: inner.con, args: Array.snoc inner.args a }
+        Nothing -> Just { con: f, args: [ a ] }
       _ -> Nothing
 
-  baseOf t = case constructorName t of
-    Just "Prim.Int" -> Just BInt
-    Just "Prim.Boolean" -> Just BBool
-    -- any other non-parametric constructor: compare by unqualified name
-    -- against a spec-declared data type
-    Just qualified -> Just (BData (lastSegment qualified))
-    _ -> Nothing
+  declared :: Int -> Json -> Maybe Declared
+  declared depth t
+    | depth > 20 = Nothing
+    | otherwise = case constructorName t of
+        Just "Prim.Int" -> Just DInt
+        Just "Prim.Boolean" -> Just DBool
+        Just qualified -> case Map.lookup qualified synonyms of
+          Just expansion -> declared (depth + 1) expansion
+          -- any other non-parametric constructor: compare by unqualified
+          -- name against a spec-declared data type
+          Nothing -> Just (DData (lastSegment qualified))
+        Nothing -> do
+          { con, args } <- typeApp t
+          guardJust (constructorName con == Just "Prim.Record")
+          row <- Array.head args
+          map DRecord (rowFields depth row)
+
+  rowFields depth row = do
+    o <- hush (asObject row)
+    tag <- Object.lookup "tag" o >>= toString
+    case tag of
+      "RCons" -> do
+        parts <- Object.lookup "contents" o >>= toArray
+        case parts of
+          [ l, fty, rest ] -> do
+            label <- toString l
+            more <- rowFields depth rest
+            pure (Array.cons { label, base: declared (depth + 1) fty } more)
+          _ -> Nothing
+      -- the closed end, or an open tail: either way no more named fields
+      _ -> Just []
 
   lastSegment s = fromMaybe s (Array.last (String.split (String.Pattern ".") s))
 
@@ -103,10 +196,11 @@ flatten ty = case fnParts ty of
         pure (joinWith "." mods <> "." <> n)
       _ -> Nothing
 
-  guardJust b = if b then Just unit else Nothing
+guardJust :: Boolean -> Maybe Unit
+guardJust b = if b then Just unit else Nothing
 
 -- | Nothing = spec agrees with (or cannot be checked against) the type.
--- | A type outside the flattenable fragment — polymorphic, constrained,
+-- | A type outside the readable fragment — a type variable, constrained,
 -- | parameterized — is passed through silently: a spec may legitimately
 -- | pin a monomorphic instance of a polymorphic function (trivial
 -- | lifting), and the checker itself fails honestly on anything it cannot
@@ -114,17 +208,33 @@ flatten ty = case fnParts ty of
 crossCheck :: SigMap -> String -> FnSpec -> Maybe String
 crossCheck sigs name spec = case Map.lookup name sigs of
   Nothing -> Nothing -- not in docs.json (or not a value decl); nothing to say
-  Just Nothing -> Nothing -- type not flattenable; the checker is the backstop
-  Just (Just bases) ->
+  Just Nothing -> Nothing -- type not readable; the checker is the backstop
+  Just (Just declaredTys) ->
     let
       specBases = map _.base spec.args <> [ spec.result.base ]
     in
-      if Array.length bases /= Array.length specBases then
+      if Array.length declaredTys /= Array.length specBases then
         Just
           ( "spec has " <> show (Array.length specBases - 1)
               <> " argument(s) but the declared type has "
-              <> show (Array.length bases - 1)
+              <> show (Array.length declaredTys - 1)
           )
-      else if bases /= specBases then
-        Just "spec base types disagree with the declared type"
-      else Nothing
+      else Array.findMap identity (Array.zipWith agree declaredTys specBases)
+
+-- | Does a spec base describe the declared type?
+agree :: Declared -> Base -> Maybe String
+agree = case _, _ of
+  DInt, BInt -> Nothing
+  DBool, BBool -> Nothing
+  DData d, BData s | d == s -> Nothing
+  -- a synonym the cross-check could not expand looks like a data type;
+  -- it cannot be compared, and the verifier is the backstop
+  DData _, BRecord _ -> Nothing
+  DRecord declaredFields, BRecord specFields -> Array.findMap
+    ( \sf -> case Array.find (\df -> df.label == sf.label) declaredFields of
+        Nothing -> Just ("the spec's record names field " <> sf.label <> ", which the declared type does not have")
+        Just { base: Nothing } -> Just ("field " <> sf.label <> " has a type lps cannot embed")
+        Just { base: Just d } -> map (\msg -> "field " <> sf.label <> ": " <> msg) (agree d sf.base)
+    )
+    specFields
+  _, _ -> Just "spec base types disagree with the declared type"

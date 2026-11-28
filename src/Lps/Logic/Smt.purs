@@ -9,7 +9,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Tuple (Tuple(..))
-import Lps.Logic (Op(..), Sort(..), Term(..))
+import Lps.Logic (Op(..), Sort(..), Term(..), recordSortName)
 
 type Query =
   { sorts :: Array String -- opaque data sorts to declare
@@ -31,6 +31,7 @@ smtSort = case _ of
   SInt -> "Int"
   SBool -> "Bool"
   SData name -> sortName name
+  SRecord _ -> recordSortName
 
 smtOp :: Op -> String
 smtOp = case _ of
@@ -59,6 +60,8 @@ smtTerm = case _ of
   TNeg t -> "(- " <> smtTerm t <> ")"
   TNot t -> "(not " <> smtTerm t <> ")"
   TApp f args -> "(" <> f <> " " <> Array.intercalate " " (map smtTerm args) <> ")"
+  -- resolved by the parser; reaching here is a bug, and z3 will say so
+  TSel l t -> "(unresolved-field-access " <> l <> " " <> smtTerm t <> ")"
 
 -- | Validity of (assumps => goal) via unsatisfiability of (assumps && not goal).
 -- | We always ask for a model; when the result is unsat, z3 answers the

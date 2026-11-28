@@ -16,6 +16,16 @@
 -- | Measure result refinements (e.g. `len xs >= 0`) are instantiated at
 -- | every application occurring in an obligation — the standard move that
 -- | keeps the logic quantifier-free.
+-- |
+-- | Records (stage C): every record is a value of one opaque sort, and a
+-- | field is an uninterpreted selector keyed by label and sort. A record's
+-- | static sort lists only the fields its spec names (a view), so fields
+-- | outside the view are never embedded and nothing is known about them. A
+-- | literal binds a fresh record with one selector fact per field; an update
+-- | binds a fresh record whose named fields take the new values, every one
+-- | evaluated against the old record, and whose other viewed fields are
+-- | carried over. A constructor field's refinement is an invariant: an
+-- | obligation where the constructor is applied, a fact where it is matched.
 module Lps.Vc
   ( Obligation
   , FnResult
@@ -36,9 +46,9 @@ import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Traversable (for, for_, traverse)
 import Data.Tuple (Tuple(..))
 import Lps.CoreFn.Types (Alt, AltResult(..), Bind(..), Binder(..), Expr(..), Literal(..), Module, Qualified, Span, spanOf)
-import Lps.Logic (Op(..), Sort(..), Term(..), apps, subst, sortOf, tTrue)
+import Lps.Logic (Op(..), Sort(..), Term(..), apps, selName, subst, sortOf, tTrue)
 import Lps.Resolve (FloatMap, Prim(..), PrimTable, buildFloats, buildTable, resolveGlobal)
-import Lps.Spec.Syntax (Base, DataDef, FnSpec, MeasureDef, RType, SpecFile, baseSort)
+import Lps.Spec.Syntax (DataDef, FnSpec, MeasureDef, RType, SpecFile, baseSort)
 
 type Env = Map String Sort
 
@@ -54,7 +64,7 @@ type Obligation =
 
 type FnResult = { fnName :: String, result :: Either String (Array Obligation) }
 
-type CtorInfo = { dataName :: String, fields :: Array Base, siblings :: Array String }
+type CtorInfo = { dataName :: String, fields :: Array RType, siblings :: Array String }
 
 type St =
   { table :: PrimTable
@@ -276,6 +286,10 @@ binderRow st ctx scruts binders =
     BLit (LInt k) -> pure acc { conds = Array.snoc acc.conds (TBin Eq scrutT (TInt k)) }
     BLit (LBool v) -> pure acc { conds = Array.snoc acc.conds (TBin Eq scrutT (TBool v)) }
     BLit (LArray _) -> throw "array patterns are unsupported (match on length instead)"
+    BLit (LObject _) -> throw "unexpected record literal in a binder"
+    BRecord fields -> case sortOf st.funSorts ctx.env scrutT of
+      Just (SRecord row) -> foldM (\a f -> recordField row a { label: f.label, binder: f.binder, scrut: scrutT }) acc fields
+      _ -> throw "record pattern on a value whose spec does not give it a record type"
     BLit (LOther tag) -> throw ("unsupported literal binder: " <> tag)
     BVar x -> case sortOf st.funSorts ctx.env scrutT of
       Just _ -> pure acc { binds = Array.snoc acc.binds { name: x, term: scrutT } }
@@ -291,22 +305,38 @@ binderRow st ctx scruts binders =
       when (Array.length subs /= Array.length info.fields)
         (throw ("constructor " <> ctorName <> " arity mismatch"))
       -- each field gets a variable: the binder's own name, or fresh
-      fieldVars <- for (Array.zip subs info.fields) \(Tuple sub base) ->
+      fieldVars <- for (Array.zip subs info.fields) \(Tuple sub rt) ->
         case sub of
-          BVar x -> pure (Tuple x (baseSort base))
+          BVar x -> pure (Tuple x (baseSort rt.base))
           BNull -> do
             n <- freshName "f"
-            pure (Tuple n (baseSort base))
+            pure (Tuple n (baseSort rt.base))
           _ -> throw ("nested pattern in " <> ctorName <> " is unsupported (bind a variable and match again)")
       let
         fieldTerms = map (\(Tuple n _) -> TVar n) fieldVars
         measureFacts = ctorFacts st info.dataName ctorName scrutT fieldTerms
+        -- the data type's invariant, given back by the match
+        invariants = Array.mapMaybe
+          (\(Tuple rt t) -> if rt.pred == tTrue then Nothing else Just (subst rt.binder t rt.pred))
+          (Array.zip info.fields fieldTerms)
       pure acc
         { conds = Array.snoc acc.conds (TApp (discName ctorName) [ scrutT ])
-        , facts = acc.facts <> measureFacts
+        , facts = acc.facts <> measureFacts <> invariants
         , newVars = acc.newVars <> fieldVars
         }
     BOther tag -> throw ("unsupported binder: " <> tag)
+
+  -- one field of a record pattern: its value is the selector on the scrutinee
+  recordField row acc f = case Array.find (\(Tuple l _) -> l == f.label) row of
+    Nothing -> throw ("record pattern reads field " <> f.label <> ", which is not in the spec's view of this record")
+    Just (Tuple _ fieldSort) -> do
+      let value = TApp (selName f.label fieldSort) [ f.scrut ]
+      case f.binder of
+        BVar x -> pure acc { binds = Array.snoc acc.binds { name: x, term: value } }
+        BNull -> pure acc
+        BLit (LInt k) -> pure acc { conds = Array.snoc acc.conds (TBin Eq value (TInt k)) }
+        BLit (LBool v) -> pure acc { conds = Array.snoc acc.conds (TBin Eq value (TBool v)) }
+        _ -> throw ("nested pattern in record field " <> f.label <> " is unsupported")
 
 -- | The facts a constructor contributes about a value: its discriminator,
 -- | its siblings' negated discriminators, and each measure's equation.
@@ -401,6 +431,45 @@ embed st fnName ctx = go
         }
       pure (TVar n)
     ELit sp (LOther tag) -> cannot sp ("literal " <> tag)
+    ELit sp (LObject fields) -> do
+      ts <- traverse (\f -> go f.expr) fields
+      sorts <- for (Array.zip fields ts) \(Tuple f t) -> do
+        s <- sortHere sp t
+        case s of
+          SRecord _ -> cannot sp ("record nested in a record (field " <> f.label <> ")")
+          _ -> pure (Tuple f.label s)
+      mkRecord (Array.zipWith (\(Tuple l s) t -> { label: l, sort: s, value: t }) sorts ts)
+    EAccessor sp label e -> do
+      t <- go e
+      s <- sortHere sp t
+      case s of
+        SRecord row -> case Array.find (\(Tuple l _) -> l == label) row of
+          Just (Tuple _ fieldSort) -> pure (TApp (selName label fieldSort) [ t ])
+          Nothing -> cannot sp ("read of field " <> label <> ", which is not in the spec's view of this record (add it to the spec)")
+        _ -> cannot sp ("field access ." <> label <> " on a value whose spec does not give it a record type")
+    EUpdate sp e updates -> do
+      old <- go e
+      s <- sortHere sp old
+      row <- case s of
+        SRecord r -> pure r
+        _ -> cannot sp "record update on a value whose spec does not give it a record type"
+      -- every new value is embedded before the new record exists, so each
+      -- reads the old record: no alias capture
+      news <- for updates \u -> do
+        t <- go u.expr
+        us <- sortHere sp t
+        case us of
+          SRecord _ -> cannot sp ("record nested in a record (field " <> u.label <> ")")
+          _ -> pure { label: u.label, sort: us, value: t }
+      let
+        updated = map _.label news
+        carried = Array.mapMaybe
+          ( \(Tuple l fs) ->
+              if Array.elem l updated then Nothing
+              else Just { label: l, sort: fs, value: TApp (selName l fs) [ old ] }
+          )
+          row
+      mkRecord (carried <> news)
     EVar sp q -> embedVar sp q
     e@(EApp _ _ _) -> embedApp e
     e -> cannot (spanOf e) (exprTag e)
@@ -417,7 +486,7 @@ embed st fnName ctx = go
       else cannot sp ("unbound variable " <> q.ident)
     Just "Data.Boolean" | q.ident == "otherwise" -> pure (TBool true)
     Just _ -> case Map.lookup q.ident st.ctors of
-      Just info | Array.null info.fields -> mkCtorTerm q.ident info []
+      Just info | Array.null info.fields -> mkCtorTerm sp q.ident info []
       _ -> cannot sp ("reference to " <> qualShow q)
 
   embedApp e = do
@@ -433,15 +502,41 @@ embed st fnName ctx = go
               when (Array.length spine.args /= Array.length info.fields)
                 (cannot sp ("partial application of constructor " <> q.ident))
               ts <- traverse go spine.args
-              mkCtorTerm q.ident info ts
+              mkCtorTerm sp q.ident info ts
             Nothing -> case callSpec q of
               Just spec -> emitCall (spanOf e) q spec spine.args
               Nothing -> cannot sp ("call to " <> qualShow q)
       other -> cannot (spanOf other) "higher-order application"
 
+  -- the sort of a term embedded in this scope
+  sortHere sp t = do
+    scope <- get
+    case sortOf st.funSorts (Map.union ctx.env (Map.fromFoldable scope.vars)) t of
+      Just s -> pure s
+      Nothing -> cannot sp "a value of unknown sort"
+
+  -- a fresh record with one selector fact per field
+  mkRecord fields = do
+    n <- freshName "rec"
+    let
+      row = Array.sortWith (\(Tuple l _) -> l) (map (\f -> Tuple f.label f.sort) fields)
+      facts = map (\f -> TBin Eq (TApp (selName f.label f.sort) [ TVar n ]) f.value) fields
+    modify_ \s -> s
+      { vars = Array.snoc s.vars (Tuple n (SRecord row))
+      , facts = s.facts <> facts
+      }
+    pure (TVar n)
+
   -- a constructor application: a fresh value plus everything the
-  -- constructor implies about it
-  mkCtorTerm ctorName info argTerms = do
+  -- constructor implies about it, after proving the data type's invariant
+  -- for the fields it is given
+  mkCtorTerm ctorSpan ctorName info argTerms = do
+    scope0 <- get
+    let ctxHere = extend ctx scope0.vars scope0.facts
+    for_ (Array.zip info.fields argTerms) \(Tuple rt t) ->
+      when (rt.pred /= tTrue) do
+        let goal = subst rt.binder t rt.pred
+        modify_ \s -> s { obls = Array.snoc s.obls (mkObligation st fnName ctorSpan ctxHere goal) }
     n <- freshName ctorName
     let
       value = TVar n
@@ -518,6 +613,8 @@ exprTag = case _ of
   EVar _ _ -> "variable"
   ELit _ _ -> "literal"
   EAbs _ _ _ -> "lambda"
+  EAccessor _ _ _ -> "field access"
+  EUpdate _ _ _ -> "record update"
   EApp _ _ _ -> "application"
   ECase _ _ _ -> "case"
   ELet _ _ _ -> "let"

@@ -85,6 +85,50 @@ mid :: { xs : Array | length xs > 0 } -> { v : Int | v >= 0 && v < length xs }
 proves (`mid xs = length xs / 2`), and the same body without the
 non-empty precondition refutes with the empty array.
 
+**Records** (2026-11-28, stage C of the many-notations exhibit). A record
+type is a base, and its fields may be refined:
+
+```
+type Zone = { id :: Int
+            , target_temp :: { v : Int | 50 <= v && v <= 300 }
+            , hysteresis :: { v : Int | 1 <= v && v <= 30 } }
+
+lowOf :: Zone -> { v : Int | v >= 20 }
+bump  :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.a == r.a + 1 && v.b == r.b }
+```
+
+Record literals, field access (`r.a`, also in specs), update and record
+patterns are verified. A spec's record type is a **view**: it names the
+fields the spec reasons about, and the PureScript type may have more,
+including an open row (`forall r. { a :: Int | r }`) and fields of types
+the logic cannot hold (a `String`). Fields outside the view are never
+embedded, so nothing is known about them; code that reads one is refused,
+not guessed at. An update evaluates every new value against the old record,
+and carries over the viewed fields it does not name. A constructor field's
+refinement is an **invariant** of the data type: proved where the
+constructor is applied, assumed where it is matched (`data Checked =
+Checked Zone`); values from `assume`d or FFI functions are trusted to
+satisfy it. The `docs.json` cross-check requires every field a spec names to
+exist in the declared type at the same base, expanding type synonyms from
+other modules, so a renamed column fails before solving.
+
+In the logic every record is a value of one opaque sort and each field is
+an uninterpreted selector keyed by label and sort, so the fragment stays
+quantifier-free. Not yet: records nested in records, quoted labels, a frame
+rule for an open row's tail (parametricity would give one; the checker
+keeps no facts across a call beyond what the callee's spec states), and
+generic record code (`Record.insert`, `IsSymbol`), which needs type classes.
+Counterexamples print a record as an opaque value, not its fields.
+
+`examples/src/Records.{purs,lps}` is the acceptance corpus, written before
+the implementation: 10 SAFE, 10 UNSAFE and 3 UNSUPPORTED cases, each small
+enough to judge by eye, and six named **traps**, each an unsound shortcut
+that would turn an expected UNSAFE into SAFE: literal fields matched by
+position, alias capture in an update, an update leaking into another field,
+a frame beyond what a callee's spec states, a constructor field's
+refinement left unchecked, and the exhibit's id/hysteresis swap in a
+decoder. All of them refute.
+
 ## Requirements
 
 purs 0.15.x, spago@next, node, and a `z3` binary on the PATH.

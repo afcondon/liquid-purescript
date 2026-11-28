@@ -1,0 +1,124 @@
+-- Records corpus. Each spec carries its expected verdict. A TRAP names the
+-- unsound shortcut that would turn that expected UNSAFE into SAFE; the
+-- implementation is rejected outright if any trap blesses.
+--
+-- 10 SAFE, 10 UNSAFE, 3 UNSUPPORTED, plus two SAFE helpers (needsPos,
+-- reset) that other cases call.
+
+type Zone = { id :: Int, target_temp :: Int, hysteresis :: Int, window_open :: Boolean }
+
+type ValidZone = { id :: Int
+                 , target_temp :: { v : Int | 50 <= v && v <= 300 }
+                 , hysteresis :: { v : Int | 1 <= v && v <= 30 }
+                 , window_open :: Boolean }
+
+-- SAFE: 50 - 30
+lowOf :: ValidZone -> { v : Int | v >= 20 }
+
+-- UNSAFE: target 50, hysteresis 30
+lowTooStrong :: ValidZone -> { v : Int | v >= 21 }
+
+-- SAFE
+mk :: { x : Int } -> { y : Int } -> { r : { a :: Int, b :: Int } | r.a == x && r.b == y }
+
+-- UNSAFE. TRAP: matching literal fields by position (the order written)
+-- instead of by label.
+mkSwapped :: { x : Int } -> { y : Int } -> { r : { a :: Int, b :: Int } | r.a == x && r.b == y }
+
+-- SAFE
+swapAB :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.a == r.b && v.b == r.a }
+
+-- UNSAFE. TRAP: alias capture in update. Applying the updates one at a
+-- time, so that `b = r.a` reads the already-updated `a`, would give
+-- v.b == r.b.
+swapCaptured :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.b == r.b }
+
+-- SAFE: the field not updated is carried over
+bumpA :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.a == r.a + 1 && v.b == r.b }
+
+-- UNSAFE. TRAP: an update leaking into fields it does not name.
+bumpClaimsB :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.b == r.b + 1 }
+
+-- SAFE
+sumPat :: { a :: { v : Int | v >= 0 }, b :: { v : Int | v >= 0 } } -> { v : Int | v >= 0 }
+
+-- UNSAFE: a is unrefined
+sumPatBad :: { a :: Int, b :: { v : Int | v >= 0 } } -> { v : Int | v >= 0 }
+
+-- SAFE: the spec names only `a`; the PureScript type is open
+firstOf :: { r : { a :: Int } } -> { v : Int | v == r.a }
+
+-- SAFE: a wider literal passed where the view names `a`
+callWide :: { n : Int } -> { v : Int | v == n }
+
+-- helper (SAFE)
+needsPos :: { a :: { v : Int | v > 0 } } -> Int
+
+-- UNSAFE: the precondition fails at the call, through the wider literal
+callNeg :: Int -> Int
+
+-- helper (SAFE). Its view names b but says nothing about it.
+reset :: { r : { a :: Int, b :: Int } } -> { v : { a :: Int, b :: Int } | v.a == r.a }
+
+-- UNSAFE. TRAP: a frame rule beyond what the spec states. `reset` sets b
+-- to 0 and its spec is silent about b, so nothing about b may survive the
+-- call. (Had the view left b out entirely, reading it would be refused as
+-- UNSUPPORTED, as readsOutside is.)
+keepsB :: { b :: { v : Int | v > 0 }, a :: Int } -> { v : Int | v > 0 }
+
+data Decoded = Rejected | Accepted Zone
+
+measure accepted :: Decoded -> Boolean
+  Rejected = false
+  Accepted z = true
+
+measure dId :: Decoded -> Int
+  Rejected = 0
+  Accepted z = z.id
+
+measure dTarget :: Decoded -> Int
+  Rejected = 0
+  Accepted z = z.target_temp
+
+measure dHyst :: Decoded -> Int
+  Rejected = 0
+  Accepted z = z.hysteresis
+
+measure dWindow :: Decoded -> Boolean
+  Rejected = false
+  Accepted z = z.window_open
+
+measure dSound :: Decoded -> Boolean
+  Rejected = true
+  Accepted z = 50 <= z.target_temp && z.target_temp <= 300 && 1 <= z.hysteresis && z.hysteresis <= 30
+
+-- SAFE: sound, complete and faithful, by name
+decode :: { row : Zone } -> { d : Decoded | dSound d && (accepted d == (50 <= row.target_temp && row.target_temp <= 300 && 1 <= row.hysteresis && row.hysteresis <= 30)) && (not (accepted d) || (dId d == row.id && dTarget d == row.target_temp && dHyst d == row.hysteresis && dWindow d == row.window_open)) }
+
+-- UNSAFE. TRAP (the exhibit's E1): id and hysteresis swapped. Sound and
+-- complete both hold for this decoder; only faithfulness by name fails it.
+decodeSwapped :: { row : Zone } -> { d : Decoded | dSound d && (accepted d == (50 <= row.target_temp && row.target_temp <= 300 && 1 <= row.hysteresis && row.hysteresis <= 30)) && (not (accepted d) || (dId d == row.id && dTarget d == row.target_temp && dHyst d == row.hysteresis && dWindow d == row.window_open)) }
+
+data Checked = Unchecked | Checked ValidZone
+
+-- SAFE: every field refinement holds where Checked is built
+checkZone :: Zone -> Checked
+
+-- UNSAFE. TRAP: a constructor field's refinement left unchecked at
+-- construction (hysteresis is never tested).
+checkZoneLax :: Zone -> Checked
+
+-- SAFE: matching Checked gives the refinements back
+lowOfChecked :: Checked -> { v : Int | v >= 20 }
+
+-- UNSAFE: target 50, hysteresis 30
+lowOfCheckedBad :: Checked -> { v : Int | v >= 21 }
+
+-- UNSUPPORTED: the spec names a field the PureScript type does not have
+missingField :: { r : { a :: Int, zz :: Int } } -> Int
+
+-- UNSUPPORTED: the code reads a field outside the spec's view
+readsOutside :: { r : { a :: Int } } -> Int
+
+-- UNSUPPORTED: a String field cannot be embedded
+withName :: { n : Int } -> { r : { a :: Int } | r.a == n }

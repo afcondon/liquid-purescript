@@ -17,7 +17,7 @@ import Prelude
 
 import Data.Argonaut.Parser (jsonParser)
 import Data.Array as Array
-import Data.Either (Either(..))
+import Data.Either (Either(..), hush)
 import Data.Map as Map
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.String (Pattern(..), Replacement(..), joinWith, lastIndexOf, replace, take)
@@ -28,8 +28,8 @@ import Effect (Effect)
 import Effect.Console (error, log)
 import Lps.CoreFn.Decode (decodeModule)
 import Lps.CoreFn.Types (Module)
-import Lps.Docs (SigMap, crossCheck, readSigs)
-import Lps.Logic (Sort(..))
+import Lps.Docs (SigMap, crossCheck, readSigs, readSynonyms, referencedModules)
+import Lps.Logic (Sort(..), apps, recordSortName, selSort)
 import Lps.Logic.Smt as Smt
 import Lps.Report (FnVerdict(..), anyUnsafe, renderFn)
 import Lps.Solver.Z3 (Verdict(..), solve)
@@ -148,7 +148,7 @@ runModule a moduleName = do
           setExitCode 2
           pure false
         Right spec -> do
-          sigs <- readSigMap (a.output <> "/" <> moduleName <> "/docs.json")
+          sigs <- readSigMap a.output moduleName
           let
             mismatches = Array.mapMaybe
               ( \(Tuple name s) ->
@@ -167,21 +167,38 @@ dropMismatched :: SigMap -> SpecFile -> SpecFile
 dropMismatched sigs spec =
   spec { fns = Map.filterWithKey (\name s -> crossCheck sigs name s == Nothing) spec.fns }
 
-readSigMap :: String -> Effect SigMap
-readSigMap path = do
-  present <- exists path
-  if present then do
-    text <- readTextFile UTF8 path
-    case jsonParser text >>= readSigs of
-      Left _ -> pure Map.empty
-      Right sigs -> pure sigs
-  else pure Map.empty
+-- | The module's signatures, with type synonyms expanded from its own
+-- | docs.json and from the docs.json of every module its types name (and
+-- | the modules those synonyms name, one level further).
+readSigMap :: String -> String -> Effect SigMap
+readSigMap outputDir moduleName = do
+  own <- readDocs moduleName
+  case own of
+    Nothing -> pure Map.empty
+    Just docs -> do
+      first <- synonymsOf (Array.cons moduleName (referencedModules docs))
+      second <- synonymsOf (Array.concatMap referencedModules (Array.fromFoldable (Map.values first)))
+      case readSigs (Map.union first second) docs of
+        Left _ -> pure Map.empty
+        Right sigs -> pure sigs
+  where
+  readDocs name = do
+    let path = outputDir <> "/" <> name <> "/docs.json"
+    present <- exists path
+    if present then do
+      text <- readTextFile UTF8 path
+      pure (hush (jsonParser text))
+    else pure Nothing
+
+  synonymsOf names = do
+    found <- for (Array.nub names) readDocs
+    pure (Map.unions (map readSynonyms (Array.catMaybes found)))
 
 verifyModule :: Args -> Module -> SpecFile -> Effect (Array FnVerdict)
 verifyModule a mod spec = do
   for_ a.smt2Dir \dir -> mkdir' dir { recursive: true, mode: permsAll }
   let
-    sorts = Array.fromFoldable (Map.keys spec.datas)
+    sorts = Array.fromFoldable (Map.keys spec.datas) <> [ recordSortName ]
     funs =
       ( Map.toUnfoldable spec.measures <#> \(Tuple name m) ->
           { name, args: [ SData m.dataName ], res: baseSort m.result.base }
@@ -198,7 +215,7 @@ verifyModule a mod spec = do
       Left msg -> pure (Errored qualified msg)
       Right obligations -> do
         results <- forWithIndex obligations \i o -> do
-          let script = Smt.render { sorts, funs, decls: o.decls, assumps: o.assumps, goal: o.goal }
+          let script = Smt.render { sorts, funs: funs <> selectors o, decls: o.decls, assumps: o.assumps, goal: o.goal }
           for_ a.smt2Dir \dir ->
             writeTextFile UTF8
               (dir <> "/" <> mod.name <> "." <> fn.fnName <> "-" <> show i <> ".smt2")
@@ -206,6 +223,15 @@ verifyModule a mod spec = do
           verdict <- solve script
           pure { o, verdict }
         pure (summarize mod qualified results)
+
+-- | The field selectors an obligation mentions, each from the one record
+-- | sort to the field's sort.
+selectors :: Obligation -> Array { name :: String, args :: Array Sort, res :: Sort }
+selectors o = Array.nubEq do
+  a <- Array.concatMap apps (Array.snoc o.assumps o.goal)
+  case selSort a.fn of
+    Just res -> [ { name: a.fn, args: [ SRecord [] ], res } ]
+    Nothing -> []
 
 summarize
   :: Module

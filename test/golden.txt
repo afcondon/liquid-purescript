@@ -37,3 +37,58 @@ P2.badCount  ✗ UNSAFE
 P2.count  ✓ SAFE
 P2.headOr  ✓ SAFE
 P2.singleton  ✓ SAFE
+Records.missingField  ? UNSUPPORTED — spec/type mismatch: the spec's record names field zz, which the declared type does not have
+Records.bumpA  ✓ SAFE
+Records.bumpClaimsB  ✗ UNSAFE
+    at src/Records.purs:40:17
+    cannot prove: ($rec0.b == (r.b + 1))
+    counterexample: $rec0 = Record!val!0, r = Record!val!1, v = Record!val!1
+Records.callNeg  ✗ UNSAFE
+    at src/Records.purs:62:13
+    cannot prove: ($rec0.a > 0)
+    counterexample: $rec0 = Record!val!0, v = 0
+Records.callWide  ✓ SAFE
+Records.checkZone  ✓ SAFE
+Records.checkZoneLax  ✗ UNSAFE
+    at src/Records.purs:101:55
+    cannot prove: (((1 <= z.hysteresis) && (z.hysteresis <= 30)) && ((50 <= z.target_temp) && (z.target_temp <= 300)))
+    counterexample: z = Record!val!0
+Records.decode  ✓ SAFE
+Records.decodeSwapped  ✗ UNSAFE
+    at src/Records.purs:86:5
+    cannot prove: ((dSound $Accepted1) && (((accepted $Accepted1) == ((50 <= row.target_temp) && ((row.target_temp <= 300) && ((1 <= row.hysteresis) && (row.hysteresis <= 30))))) && ((not (accepted $Accepted1)) || (((dId $Accepted1) == row.id) && (((dTarget $Accepted1) == row.target_temp) && (((dHyst $Accepted1) == row.hysteresis) && ((dWindow $Accepted1) == row.window_open)))))))
+    counterexample: $rec0 = Record!val!0, $Accepted1 = Decoded!val!0, row = Record!val!1
+Records.firstOf  ✓ SAFE
+Records.keepsB  ✗ UNSAFE
+    at src/Records.purs:71:12
+    cannot prove: ($reset0.b > 0)
+    counterexample: $reset0 = Record!val!1, x = Record!val!0
+Records.lowOf  ✓ SAFE
+Records.lowOfChecked  ✓ SAFE
+Records.lowOfCheckedBad  ✗ UNSAFE
+    at src/Records.purs:111:16
+    cannot prove: ((z.target_temp - z.hysteresis) >= 21)
+    counterexample: v = Checked!val!0, z = Record!val!0
+Records.lowTooStrong  ✗ UNSAFE
+    at src/Records.purs:18:18
+    cannot prove: ((z.target_temp - z.hysteresis) >= 21)
+    counterexample: z = Record!val!0
+Records.mk  ✓ SAFE
+Records.mkSwapped  ✗ UNSAFE
+    at src/Records.purs:26:17
+    cannot prove: (($rec0.a == x) && ($rec0.b == y))
+    counterexample: $rec0 = Record!val!0, y = 2, x = 3
+Records.needsPos  ✓ SAFE
+Records.readsOutside  ? UNSUPPORTED — cannot embed read of field b, which is not in the spec's view of this record (add it to the spec) at line 120 (outside the supported fragment)
+Records.reset  ✓ SAFE
+Records.sumPat  ✓ SAFE
+Records.sumPatBad  ✗ UNSAFE
+    at src/Records.purs:48:22
+    cannot prove: ((a + b) >= 0)
+    counterexample: v = Record!val!0, a = (- 1), b = 0
+Records.swapAB  ✓ SAFE
+Records.swapCaptured  ✗ UNSAFE
+    at src/Records.purs:34:18
+    cannot prove: ($rec0.b == r.b)
+    counterexample: $rec0 = Record!val!0, r = Record!val!1, v = Record!val!1
+Records.withName  ? UNSUPPORTED — cannot embed literal StringLiteral at line 123 (outside the supported fragment)

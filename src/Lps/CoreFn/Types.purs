@@ -13,6 +13,8 @@ data Literal
   = LInt Int
   | LBool Boolean
   | LArray (Array Expr)
+  -- | A record literal, fields in source order.
+  | LObject (Array { label :: String, expr :: Expr })
   | LOther String
 
 data Binder
@@ -20,6 +22,8 @@ data Binder
   | BVar String
   | BNull
   | BCtor String (Array Binder)
+  -- | A record pattern `{ a, b: x }`.
+  | BRecord (Array { label :: String, binder :: Binder })
   | BOther String
 
 data AltResult
@@ -35,6 +39,10 @@ data Expr
   | EApp Span Expr Expr
   | ECase Span (Array Expr) (Array Alt)
   | ELet Span (Array Bind) Expr
+  -- | `e.label`
+  | EAccessor Span String Expr
+  -- | `e { label = new, ... }`; every new value reads the old record.
+  | EUpdate Span Expr (Array { label :: String, expr :: Expr })
   | EOther Span String
 
 data Bind
@@ -55,4 +63,6 @@ spanOf = case _ of
   EApp s _ _ -> s
   ECase s _ _ -> s
   ELet s _ _ -> s
+  EAccessor s _ _ -> s
+  EUpdate s _ _ -> s
   EOther s _ -> s
